@@ -1,0 +1,4 @@
+const router=require('express').Router(); const bcrypt=require('bcryptjs'); const jwt=require('jsonwebtoken'); const {z}=require('zod'); const {query}=require('../db'); const {authenticate}=require('../middleware/auth');
+router.post('/login',async(req,res,next)=>{try{const body=z.object({email:z.string().email(),password:z.string().min(1)}).parse(req.body);const r=await query('SELECT * FROM users WHERE LOWER(email)=LOWER($1)',[body.email]);if(!r.rowCount||!r.rows[0].is_active||!(await bcrypt.compare(body.password,r.rows[0].password_hash)))return res.status(401).json({message:'Invalid email or password'});const u=r.rows[0];const token=jwt.sign({sub:u.id,role:u.role},process.env.JWT_SECRET,{expiresIn:process.env.JWT_EXPIRES_IN||'1h'});res.json({token,tokenType:'Bearer',user:{id:u.id,name:u.full_name,email:u.email,role:u.role}});}catch(e){next(e);}});
+router.get('/me',authenticate,(req,res)=>res.json({user:req.user}));
+module.exports=router;
