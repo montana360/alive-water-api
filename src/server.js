@@ -62,8 +62,12 @@ app.get('/health/db', async (req, res) => {
 });
 
 app.use('/api/v1/auth', require('./routes/auth'));
-app.use('/api/v1', authenticate, require('./routes/business'));
+
+// User management has its own authentication and role protection.
 app.use('/api/v1/users', require('./routes/users'));
+
+// All other business routes require authentication.
+app.use('/api/v1', authenticate, require('./routes/business'));
 
 app.use(notFound);
 app.use(errorHandler);
