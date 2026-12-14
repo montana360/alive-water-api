@@ -1,4 +1,3 @@
-
 const router = require('express').Router();
 const crypto = require('crypto');
 const { z } = require('zod');
@@ -334,7 +333,6 @@ router.post('/materials', management, async (req, res, next) => {
         next(error);
     }
 });
-
 // Update minimum stock level - Management only
 router.patch('/materials/:id/minimum', management, async (req, res, next) => {
     try {
@@ -342,23 +340,27 @@ router.patch('/materials/:id/minimum', management, async (req, res, next) => {
             minimum_quantity: z.number().nonnegative()
         }).parse(req.body);
 
-        const result = await query(
+        const [result] = await pool.execute(
             `UPDATE raw_materials
-             SET minimum_quantity = $1
-             WHERE id = $2
-             RETURNING *`,
+             SET minimum_quantity = ?
+             WHERE id = ?`,
             [body.minimum_quantity, req.params.id]
         );
 
-        if (!result.rowCount) {
+        if (!result.affectedRows) {
             return res.status(404).json({
                 message: 'Raw material not found'
             });
         }
 
+        const rows = await query(
+            'SELECT * FROM raw_materials WHERE id = ?',
+            [req.params.id]
+        );
+
         res.json({
             message: 'Minimum stock level updated successfully',
-            material: result.rows[0]
+            material: rows[0]
         });
     } catch (error) {
         next(error);
@@ -461,10 +463,11 @@ router.post('/stock/movements', production, async (req, res, next) => {
 
 router.post('/production', production, async (req, res, next) => {
     try {
+        // The wage rate is deliberately NOT accepted from the client.
+        // Management controls the rate through /production/wage-rate.
         const body = z.object({
             production_date: date,
             bags_produced: z.number().nonnegative(),
-            wage_rate_per_100: z.number().nonnegative(),
             remarks: z.string().optional(),
             materials_used: z.array(
                 z.object({
@@ -475,16 +478,41 @@ router.post('/production', production, async (req, res, next) => {
         }).parse(req.body);
 
         const record = await withTransaction(async (connection) => {
+            const [settings] = await connection.execute(
+                `SELECT setting_value
+                 FROM app_settings
+                 WHERE setting_key = ?
+                 FOR UPDATE`,
+                ['production_wage_rate_per_100']
+            );
+
+            if (!settings.length) {
+                throw Object.assign(
+                    new Error('Production wage rate has not been configured by Management'),
+                    { status: 400 }
+                );
+            }
+
+            let settingValue = settings[0].setting_value;
+            if (typeof settingValue === 'string') {
+                settingValue = JSON.parse(settingValue);
+            }
+
+            const wageRate = Number(settingValue.rate);
+            if (!Number.isFinite(wageRate) || wageRate < 0) {
+                throw Object.assign(
+                    new Error('Configured production wage rate is invalid'),
+                    { status: 500 }
+                );
+            }
+
             const wage = Number(
-                (
-                    body.bags_produced *
-                    body.wage_rate_per_100 / 100
-                ).toFixed(2)
+                (body.bags_produced * wageRate / 100).toFixed(2)
             );
 
             const productionId = crypto.randomUUID();
 
-            const [insertResult] = await connection.execute(
+            await connection.execute(
                 `INSERT INTO production_records (
                     id, production_date, bags_produced,
                     wage_rate_per_100, wage_amount, remarks, created_by
@@ -493,7 +521,7 @@ router.post('/production', production, async (req, res, next) => {
                     productionId,
                     body.production_date,
                     body.bags_produced,
-                    body.wage_rate_per_100,
+                    wageRate,
                     wage,
                     body.remarks || null,
                     req.user.id
@@ -517,10 +545,8 @@ router.post('/production', production, async (req, res, next) => {
                     `SELECT
                         ? + COALESCE(SUM(
                             CASE
-                                WHEN movement_type = 'RECEIPT'
-                                    THEN quantity
-                                WHEN movement_type = 'ISSUE'
-                                    THEN -quantity
+                                WHEN movement_type = 'RECEIPT' THEN quantity
+                                WHEN movement_type = 'ISSUE' THEN -quantity
                                 ELSE quantity
                             END
                         ), 0) AS balance
@@ -638,7 +664,6 @@ router.get('/expenses', management, async (req, res, next) => {
         next(error);
     }
 });
-
 // --------------------------------------------------
 // LOANS AND REPAYMENTS
 // --------------------------------------------------
@@ -879,56 +904,70 @@ router.get('/reports/summary', management, async (req, res, next) => {
         next(error);
     }
 });
-// Production wage rate settings
+
+// --------------------------------------------------
+// PRODUCTION WAGE RATE SETTINGS
+// --------------------------------------------------
+
+// Production roles can view the current rate.
 router.get('/production/wage-rate', production, async (req, res, next) => {
-  try {
-    const result = await query(
-      `SELECT setting_value
-       FROM app_settings
-       WHERE setting_key = $1`,
-      ['production_wage_rate_per_100']
-    );
+    try {
+        const rows = await query(
+            `SELECT setting_value
+             FROM app_settings
+             WHERE setting_key = ?`,
+            ['production_wage_rate_per_100']
+        );
 
-    const rate = result.rowCount
-      ? Number(result.rows[0].setting_value.rate || 0)
-      : 0;
+        let rate = 0;
 
-    res.json({ wage_rate_per_100: rate });
-  } catch (error) {
-    next(error);
-  }
+        if (rows.length) {
+            let value = rows[0].setting_value;
+
+            if (typeof value === 'string') {
+                value = JSON.parse(value);
+            }
+
+            rate = Number(value.rate || 0);
+        }
+
+        res.json({ wage_rate_per_100: rate });
+    } catch (error) {
+        next(error);
+    }
 });
 
+// Only Management can change the rate.
 router.patch('/production/wage-rate', management, async (req, res, next) => {
-  try {
-    const body = z.object({
-      wage_rate_per_100: z.number().nonnegative()
-    }).parse(req.body);
+    try {
+        const body = z.object({
+            wage_rate_per_100: z.number().finite().nonnegative()
+        }).parse(req.body);
 
-    const result = await query(
-      `INSERT INTO app_settings
-         (setting_key, setting_value, updated_by, updated_at)
-       VALUES ($1, $2::jsonb, $3, NOW())
-       ON CONFLICT (setting_key)
-       DO UPDATE SET
-         setting_value = EXCLUDED.setting_value,
-         updated_by = EXCLUDED.updated_by,
-         updated_at = NOW()
-       RETURNING setting_value`,
-      [
-        'production_wage_rate_per_100',
-        JSON.stringify({ rate: body.wage_rate_per_100 }),
-        req.user.id
-      ]
-    );
+        await pool.execute(
+            `INSERT INTO app_settings
+                (setting_key, setting_value, updated_by)
+             VALUES (?, JSON_OBJECT('rate', ?), ?)
+             ON DUPLICATE KEY UPDATE
+                setting_value = JSON_OBJECT('rate', ?),
+                updated_by = ?,
+                updated_at = CURRENT_TIMESTAMP`,
+            [
+                'production_wage_rate_per_100',
+                body.wage_rate_per_100,
+                req.user.id,
+                body.wage_rate_per_100,
+                req.user.id
+            ]
+        );
 
-    res.json({
-      message: 'Production wage rate updated successfully',
-      wage_rate_per_100: Number(result.rows[0].setting_value.rate)
-    });
-  } catch (error) {
-    next(error);
-  }
+        res.json({
+            message: 'Production wage rate updated successfully',
+            wage_rate_per_100: body.wage_rate_per_100
+        });
+    } catch (error) {
+        next(error);
+    }
 });
 
 module.exports = router;
