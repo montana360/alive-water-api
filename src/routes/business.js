@@ -879,5 +879,56 @@ router.get('/reports/summary', management, async (req, res, next) => {
         next(error);
     }
 });
+// Production wage rate settings
+router.get('/production/wage-rate', production, async (req, res, next) => {
+  try {
+    const result = await query(
+      `SELECT setting_value
+       FROM app_settings
+       WHERE setting_key = $1`,
+      ['production_wage_rate_per_100']
+    );
+
+    const rate = result.rowCount
+      ? Number(result.rows[0].setting_value.rate || 0)
+      : 0;
+
+    res.json({ wage_rate_per_100: rate });
+  } catch (error) {
+    next(error);
+  }
+});
+
+router.patch('/production/wage-rate', management, async (req, res, next) => {
+  try {
+    const body = z.object({
+      wage_rate_per_100: z.number().nonnegative()
+    }).parse(req.body);
+
+    const result = await query(
+      `INSERT INTO app_settings
+         (setting_key, setting_value, updated_by, updated_at)
+       VALUES ($1, $2::jsonb, $3, NOW())
+       ON CONFLICT (setting_key)
+       DO UPDATE SET
+         setting_value = EXCLUDED.setting_value,
+         updated_by = EXCLUDED.updated_by,
+         updated_at = NOW()
+       RETURNING setting_value`,
+      [
+        'production_wage_rate_per_100',
+        JSON.stringify({ rate: body.wage_rate_per_100 }),
+        req.user.id
+      ]
+    );
+
+    res.json({
+      message: 'Production wage rate updated successfully',
+      wage_rate_per_100: Number(result.rows[0].setting_value.rate)
+    });
+  } catch (error) {
+    next(error);
+  }
+});
 
 module.exports = router;
