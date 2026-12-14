@@ -335,6 +335,36 @@ router.post('/materials', management, async (req, res, next) => {
     }
 });
 
+// Update minimum stock level - Management only
+router.patch('/materials/:id/minimum', management, async (req, res, next) => {
+    try {
+        const body = z.object({
+            minimum_quantity: z.number().nonnegative()
+        }).parse(req.body);
+
+        const result = await query(
+            `UPDATE raw_materials
+             SET minimum_quantity = $1
+             WHERE id = $2
+             RETURNING *`,
+            [body.minimum_quantity, req.params.id]
+        );
+
+        if (!result.rowCount) {
+            return res.status(404).json({
+                message: 'Raw material not found'
+            });
+        }
+
+        res.json({
+            message: 'Minimum stock level updated successfully',
+            material: result.rows[0]
+        });
+    } catch (error) {
+        next(error);
+    }
+});
+
 router.post('/stock/movements', production, async (req, res, next) => {
     try {
         const body = z.object({
