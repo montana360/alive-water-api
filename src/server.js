@@ -11,6 +11,7 @@ const { authenticate } = require('./middleware/auth');
 const { notFound, errorHandler } = require('./middleware/errors');
 
 const app = express();
+const db = require('./db');
 
 app.use(helmet());
 app.use(cors({
@@ -32,6 +33,28 @@ app.get('/health', (req, res) => {
         message: 'Alive Water API is running',
         timestamp: new Date().toISOString()
     });
+});
+
+app.get('/health/db', async (req, res) => {
+    try {
+        const [rows] = await db.query('SELECT 1 AS database_connected');
+
+        res.status(200).json({
+            success: true,
+            message: 'Render is connected to TiDB successfully',
+            database: 'alive_water',
+            result: rows[0]
+        });
+
+    } catch (error) {
+        console.error('Database connection failed:', error.message);
+
+        res.status(500).json({
+            success: false,
+            message: 'Database connection failed',
+            error: error.message
+        });
+    }
 });
 
 app.use('/api/v1/auth', require('./routes/auth'));
