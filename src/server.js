@@ -11,7 +11,7 @@ const { authenticate } = require('./middleware/auth');
 const { notFound, errorHandler } = require('./middleware/errors');
 
 const app = express();
-const db = require('./db');
+const { pool } = require('./db');
 
 app.use(helmet());
 app.use(cors({
@@ -37,17 +37,21 @@ app.get('/health', (req, res) => {
 
 app.get('/health/db', async (req, res) => {
     try {
-        const [rows] = await db.query('SELECT 1 AS database_connected');
+        const [rows] = await pool.query('SELECT 1 AS database_connected');
+
+        const [database] = await pool.query(
+            'SELECT DATABASE() AS database_name'
+        );
 
         res.status(200).json({
             success: true,
-            message: 'Render is connected to TiDB successfully',
-            database: 'alive_water',
+            message: 'Database connection successful',
+            database: database[0].database_name,
             result: rows[0]
         });
 
     } catch (error) {
-        console.error('Database connection failed:', error.message);
+        console.error('Database connection failed:', error);
 
         res.status(500).json({
             success: false,
